@@ -18,7 +18,7 @@ using DifferentialGamesBaseSolvers
 
 import DifferentialGamesBaseSolvers: _rd3g_check_options, _rd3g_layout, _rd3g_iterate, _rd3g_nodes,
     _rd3g_active_set, _rd3g_residual, _rd3g_jacobian, _rd3g_pack, _rd3g_unpack, _rd3g_dims,
-    _rd3g_con_hessians, _rd3g_stage_derivs, _rd3g_terminal_derivs, _rd3g_lscg, _rd3g_qr, _rd3g_newton_step
+    _rd3g_con_hessians, _rd3g_stage_derivs, _rd3g_terminal_derivs, _rd3g_lscg, _rd3g_qr, _rd3g_newton_step, _rd3g_step_and_jacobian
 using SparseArrays
 using Random
 using ForwardDiff
@@ -331,7 +331,8 @@ end
         n, m = lay.n, lay.m
         rng = Random.Xoshiro(3)
         z = vcat(randn(rng, n), randn(rng, m))
-        H = _rd3g_con_hessians(c, z, n, lay.supp[end], 1, 1)[1]
+        Hc = _rd3g_con_hessians(c, z, n, lay.supp[end], 1, 1)        # restricted to the constraint's support
+        H = zeros(n + m, n + m); H[lay.supp[end], lay.supp[end]] .= Hc[1, :, :]
         ε = 1e-6
         Hfd = zeros(n + m, n + m)
         for k in 1:n+m
@@ -349,7 +350,8 @@ end
         lay = _rd3g_layout(game, RD3G())
         x = [0.3, -0.7]; u = [0.4, -0.2]
         for i in 1:2
-            g, H = _rd3g_stage_derivs(game, lay, i, x, u, 2; order = 2)
+            g, Hc, hs = _rd3g_stage_derivs(game, lay, i, x, u, 2; order = 2)
+            H = zeros(4, 4); H[hs, hs] .= Hc                          # embed the support-restricted Hessian
             obj = get_objective(game, i)
             ur = lay.Uc[i]
             f = z -> evaluate_stage_cost(obj.stage_cost, z[1:2], z[3:3+length(ur)-1], nothing, 2)
@@ -361,10 +363,24 @@ end
             @test H[2 .+ collect(ur), 2 .+ collect(ur)] ≈ Hz[3:end, 3:end]
             @test H[1:2, 2 .+ collect(ur)] ≈ Hz[1:2, 3:end]
             @test H ≈ H'
-            gt, Ht = _rd3g_terminal_derivs(game, lay, i, x; order = 2)
+            gt, Htc, hst = _rd3g_terminal_derivs(game, lay, i, x; order = 2)
+            Ht = zeros(4, 4); Ht[hst, hst] .= Htc
             @test gt[1:2] ≈ obj.terminal_cost.Qf * x + obj.terminal_cost.qf
             @test Ht[1:2, 1:2] ≈ obj.terminal_cost.Qf
             @test all(iszero, gt[3:end]) && all(iszero, Ht[3:end, :])
+        end
+    end
+
+    @testset "per-player step and Jacobian equal the joint ones (block-diagonal for separable dynamics)" begin
+        for game in (rd3g_unicycle_game(), rd3g_lane_swap_game(), rd3g_lq_cross_game())
+            lay = _rd3g_layout(game, RD3G())
+            rng = Random.Xoshiro(5)
+            x = randn(rng, lay.n); u = randn(rng, lay.m)
+            f, A, B = _rd3g_step_and_jacobian(game, lay, x, u, 3)
+            @test f ≈ DifferentialGamesBaseSolvers._discrete_step(game.dynamics, x, u, nothing, 3, lay.dt)
+            A0, B0 = DifferentialGamesBaseSolvers._dyn_jac_discrete(game.dynamics, x, u, lay.n, 3, lay.dt)
+            @test A ≈ A0 atol = 1e-10
+            @test B ≈ B0 atol = 1e-10
         end
     end
 

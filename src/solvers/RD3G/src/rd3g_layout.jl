@@ -66,6 +66,11 @@ struct RD3GLayout
     nlam::Int                           # total number of dynamics multipliers (N · Σ|D_p|)
     pbase::Vector{Int}                  # per player: first stationarity row
     dynbase::Int                        # first dynamics row
+    # ── cost differentiation ────────────────────────────────────────────────
+    stage_supp::Vector{Union{Nothing, Vector{Int}}}   # per player: joint indices the stage cost depends on,
+    term_supp::Vector{Union{Nothing, Vector{Int}}}    #   or `nothing` (analytic/LQ derivatives are used instead)
+    row_supp::Vector{Vector{Int}}       # per stacked constraint row: joint indices of its nonzero Jacobian entries
+    row_supp_in_con::Vector{Vector{Int}}  # …as positions inside the support of its constraint
 end
 
 # ── index maps ──────────────────────────────────────────────────────────────
@@ -148,6 +153,8 @@ function _rd3g_layout(game::GameProblem{T}, solver::RD3G) where {T}
     xonly   = trues(nrow)
     alive   = trues(nrow)
     owners  = Vector{Vector{Int}}(undef, nrow)
+    row_supp = Vector{Vector{Int}}(undef, nrow)
+    row_supp_in_con = Vector{Vector{Int}}(undef, nrow)
     supp    = Vector{Vector{Int}}(undef, nc)
     curved  = falses(nc)
     is_private = [c isa AbstractPrivateConstraint for c in cons]
@@ -184,12 +191,17 @@ function _rd3g_layout(game::GameProblem{T}, solver::RD3G) where {T}
             end
         end
         supp[ci] = [k for k in 1:n+m if any(@view used[:, k])]
+        for r in 1:nhc
+            a = rows[r]
+            row_supp[a] = [k for k in 1:n+m if used[r, k]]
+            row_supp_in_con[a] = [searchsortedfirst(supp[ci], k) for k in row_supp[a]]
+        end
 
         # curvature: skip known-linear types; otherwise test the Hessian at the probe points
         if !_rd3g_known_linear(c) && !isempty(supp[ci]) && any(@view alive[rows])
             for (x, u) in probes[1:2]
                 H = _rd3g_con_hessians(c, vcat(x, u), n, supp[ci], 2, nhc)
-                if any(h -> maximum(abs, h) > 1e-12, H[alive[rows]])
+                if any(abs(v) > 1e-12 for v in H[alive[rows], :, :])
                     curved[ci] = true
                     break
                 end
@@ -231,11 +243,44 @@ function _rd3g_layout(game::GameProblem{T}, solver::RD3G) where {T}
     end
     dynbase = N * sum(p -> length(R[p]) + length(Uc[p]), 1:np)
 
+    stage_supp = Union{Nothing, Vector{Int}}[_rd3g_cost_support(get_objective(game, p).stage_cost, n, m, probes, false) for p in 1:np]
+    term_supp  = Union{Nothing, Vector{Int}}[_rd3g_cost_support(get_objective(game, p).terminal_cost, n, m, probes, true) for p in 1:np]
+
     return RD3GLayout(n, m, np, N, Float64(game.time_horizon.dt), cdim,
         form, separable_state, sdim, soff, R, Uc, Zp,
         cons, con_rows, nrow, row_con, is_eq, xonly, alive, owners, supp, curved,
         mode, solver.terminal_constraints, rows_at, rowptr, nflat, nslot, slotptr, nslots,
-        lam_off, nlam, pbase, dynbase)
+        lam_off, nlam, pbase, dynbase, stage_supp, term_supp, row_supp, row_supp_in_con)
+end
+
+# Costs whose derivatives come from automatic differentiation are differentiated over their support only:
+# a per-car cost of an N-car game depends on 6 of the 6N joint variables, and ForwardDiff's cost grows with the
+# number of dual partials. Returns the sorted joint indices with a nonzero gradient at the probe points, or
+# `nothing` for costs with analytic derivatives (LQ costs, `NonlinearStageCost` with both derivatives supplied), which
+# are called directly. Terminal costs depend on the state only (joint indices 1…n).
+_rd3g_cost_uses_ad(::LQStageCost) = false
+_rd3g_cost_uses_ad(::LQTerminalCost) = false
+_rd3g_cost_uses_ad(c::NonlinearStageCost) = c.gradient === nothing || c.hessian === nothing
+_rd3g_cost_uses_ad(c::NonlinearTerminalCost) = c.gradient === nothing || c.hessian === nothing
+_rd3g_cost_uses_ad(::Any) = true
+
+function _rd3g_cost_support(c, n::Int, m::Int, probes, terminal::Bool)
+    _rd3g_cost_uses_ad(c) || return nothing
+    nz = terminal ? n : n + m
+    f = terminal ? (z -> evaluate_terminal_cost(c, z, nothing)) :
+                   (z -> evaluate_stage_cost(c, view(z, 1:n), view(z, n+1:nz), nothing, 2))
+    used = falses(nz)
+    try
+        for (x, u) in probes
+            z = terminal ? x : vcat(x, u)
+            used .|= (ForwardDiff.gradient(f, z) .!= 0)
+        end
+    catch
+        # the cost cannot be evaluated at the probe points (domain error, …): differentiate over everything and
+        # let the solve report the failure as a numerical error
+        return collect(1:nz)
+    end
+    return findall(used)
 end
 
 # Flat row id and slot range helpers.

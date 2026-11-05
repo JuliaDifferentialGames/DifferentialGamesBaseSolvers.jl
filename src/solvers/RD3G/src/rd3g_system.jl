@@ -54,8 +54,10 @@ end
     RD3GNode
 
 Everything evaluated at node `j`: dynamics step `f` and Jacobians `A`, `B` (j ≤ N); per-player joint cost gradient
-`g` (and Hessian `H` if second order was requested); values `h`, joint Jacobian `G` and joint Hessians `Hh` of the
-constraint rows present at the node (in `layout.rows_at[j]` order; `Hh[k]` is empty for linear constraints).
+`g` and, for second order, the cost Hessian `H[p]` restricted to the sorted joint indices `Hs[p]`; values `h`, joint
+Jacobian `G` (with the nonzero columns `Gcols[k]` of every row) and Hessians `Hh[k]` of the constraint rows present
+at the node (in `layout.rows_at[j]` order). `Hh[k]` is restricted to `layout.row_supp[a]` and empty for linear
+constraints.
 """
 struct RD3GNode
     j::Int
@@ -64,8 +66,10 @@ struct RD3GNode
     B::Matrix{Float64}
     g::Vector{Vector{Float64}}
     H::Vector{Matrix{Float64}}
+    Hs::Vector{Vector{Int}}
     h::Vector{Float64}
     G::Matrix{Float64}
+    Gcols::Vector{Vector{Int}}
     Hh::Vector{Matrix{Float64}}
 end
 
@@ -78,24 +82,27 @@ derivatives (enough for the residual and the line search), `order = 2` adds cost
 function _rd3g_nodes(game::GameProblem, lay::RD3GLayout, X::AbstractMatrix, U::AbstractMatrix; order::Int = 1)
     n, m, N, np = lay.n, lay.m, lay.N, lay.np
     nodes = Vector{RD3GNode}(undef, N + 1)
+    posmap = zeros(Int, lay.nrow)
     for j in 1:N+1
         x = X[:, j]
         u = j <= N ? U[:, j] : zeros(m)
         # dynamics
         if j <= N
-            f = _discrete_step(game.dynamics, x, u, nothing, j, lay.dt)
-            A, B = _dyn_jac_discrete(game.dynamics, x, u, n, j, lay.dt)
+            f, A, B = _rd3g_step_and_jacobian(game, lay, x, u, j)
         else
             f, A, B = zeros(0), zeros(0, 0), zeros(0, 0)
         end
         # costs
         gs = Vector{Vector{Float64}}(undef, np)
         Hs = Matrix{Float64}[]
+        Hsupp = Vector{Int}[]
         for p in 1:np
-            g, H = j <= N ? _rd3g_stage_derivs(game, lay, p, x, u, j; order) :
-                            _rd3g_terminal_derivs(game, lay, p, x; order)
+            g, H, hs = j <= N ? _rd3g_stage_derivs(game, lay, p, x, u, j; order) :
+                                _rd3g_terminal_derivs(game, lay, p, x; order)
             gs[p] = g
-            order >= 2 && push!(Hs, H)
+            if order >= 2
+                push!(Hs, H); push!(Hsupp, hs)
+            end
         end
         # constraints
         rows = lay.rows_at[j]
@@ -103,25 +110,32 @@ function _rd3g_nodes(game::GameProblem, lay::RD3GLayout, X::AbstractMatrix, U::A
         hv   = zeros(nr)
         G    = zeros(nr, n + m)
         Hh   = [zeros(0, 0) for _ in 1:nr]
-        pos  = Dict(a => k for (k, a) in enumerate(rows))
-        z    = vcat(x, u)
+        fill!(posmap, 0)
+        for (k, a) in enumerate(rows)
+            posmap[a] = k
+        end
+        z = vcat(x, u)
         for (ci, c) in enumerate(lay.cons)
             crows = lay.con_rows[ci]
-            any(a -> haskey(pos, a), crows) || continue
+            any(a -> posmap[a] != 0, crows) || continue
             v      = evaluate_constraint(c, x, u, nothing, j)
             Jx, Ju = constraint_jacobian(c, x, u, nothing, j)
             Hc = (order >= 2 && lay.curved[ci]) ?
                  _rd3g_con_hessians(c, z, n, lay.supp[ci], j, length(crows)) : nothing
             for (r, a) in enumerate(crows)
-                k = get(pos, a, 0)
+                k = posmap[a]
                 k == 0 && continue
                 hv[k] = v[r]
                 G[k, 1:n] .= Jx[r, :]
                 G[k, n+1:end] .= Ju[r, :]
-                Hc === nothing || (Hh[k] = Hc[r])
+                if Hc !== nothing
+                    ix = lay.row_supp_in_con[a]
+                    Hh[k] = Hc[r, ix, ix]
+                end
             end
         end
-        nodes[j] = RD3GNode(j, f, A, B, gs, Hs, hv, G, Hh)
+        Gcols = [findall(!iszero, view(G, k, :)) for k in 1:nr]
+        nodes[j] = RD3GNode(j, f, A, B, gs, Hs, Hsupp, hv, G, Gcols, Hh)
     end
     return nodes
 end
@@ -256,6 +270,19 @@ end
 
 # ── Newton matrix ───────────────────────────────────────────────────────────
 
+# M[ii, S[jj]] += c · Hsub[pos(Zp[ii] in S), jj] for the rows of M whose joint index lies in the support S of Hsub.
+function _rd3g_add_sub!(M::Matrix{Float64}, touched::BitVector, Zp::Vector{Int}, S::Vector{Int}, Hsub::Matrix{Float64}, c::Float64)
+    for (ii, zr) in enumerate(Zp)
+        ip = _rd3g_pos(S, zr)
+        ip == 0 && continue
+        for (jj, zc) in enumerate(S)
+            M[ii, zc] += c * Hsub[ip, jj]
+            touched[zc] = true
+        end
+    end
+    return nothing
+end
+
 mutable struct _RD3GTriplets
     I::Vector{Int}
     J::Vector{Int}
@@ -286,41 +313,75 @@ function _rd3g_jacobian(game::GameProblem, lay::RD3GLayout, nodes::Vector{RD3GNo
     full = solver.jacobian === :full
     nz = n + m
 
+    Ms = [zeros(length(lay.Zp[p]), nz) for p in 1:np]       # reused per (node, player)
+    touched = falses(nz)
+    cols = Int[]
     for j in 1:N+1
         nd = nodes[j]
         # ── second-order stationarity blocks  ∂S^p/∂z_j ─────────────────────
-        dynH = (full && j <= N && j >= 1) ?
+        dynH = (full && j <= N) ?
                _rd3g_dyn_hessians(game, lay, it.X[:, j], it.U[:, j], j, [it.Λ[p][:, j] for p in 1:np]) : nothing
         for p in 1:np
             sp = get_objective(game, p).scaling
             Zp = lay.Zp[p]
             nR = length(lay.R[p])
-            M  = sp .* nd.H[p][Zp, :]
-            full && dynH !== nothing && (M .+= dynH[p][Zp, :])
+            M  = Ms[p]
+            fill!(M, 0.0); fill!(touched, false)
+            # cost Hessian over its support
+            Hc, hs = nd.H[p], nd.Hs[p]
+            for (ii, zr) in enumerate(Zp)
+                ip = _rd3g_pos(hs, zr)
+                ip == 0 && continue
+                for (jj, zc) in enumerate(hs)
+                    M[ii, zc] += sp * Hc[ip, jj]
+                    touched[zc] = true
+                end
+            end
+            if dynH !== nothing
+                M .+= dynH[p][Zp, :]
+                fill!(touched, true)
+            end
+            # constraint curvature: μ∇²h of active rows, barrier Hessian w q(−∇²h + q∇h∇hᵀ) of the others
             for (k, a) in enumerate(lay.rows_at[j])
                 p in lay.owners[a] || continue
                 f  = _rd3g_flat(lay, j, k)
                 Hk = nd.Hh[k]
-                gz = nd.G[k, :]
+                S  = lay.row_supp[a]
+                gz = view(nd.G, k, :)
                 if aset.active[f]
                     isempty(Hk) && continue
                     for (sl, s) in enumerate(_rd3g_slots(lay, f))
                         p in _rd3g_slot_owners(lay, a, sl) || continue
-                        M .+= it.μ[s] .* Hk[Zp, :]
+                        c = it.μ[s]
+                        c == 0.0 && continue
+                        _rd3g_add_sub!(M, touched, Zp, S, Hk, c)
                     end
                 else
                     q = _rd3g_barrier_q(nd.h[k], solver.barrier_cap, solver.barrier_floor)
-                    isempty(Hk) || (M .+= (-w * q) .* Hk[Zp, :])
-                    M .+= (w * q * q) .* (gz[Zp] * gz')
+                    isempty(Hk) || _rd3g_add_sub!(M, touched, Zp, S, Hk, -w * q)
+                    cw = w * q * q
+                    gc = nd.Gcols[k]
+                    for (ii, zr) in enumerate(Zp)
+                        gr = gz[zr]
+                        gr == 0.0 && continue
+                        for zc in gc
+                            M[ii, zc] += cw * gr * gz[zc]
+                            touched[zc] = true
+                        end
+                    end
                 end
             end
             # scatter, honouring: x₁ fixed, no controls at N+1, and (reference) no mixed state–control entries
+            empty!(cols)
+            for zc in 1:nz
+                touched[zc] && push!(cols, zc)
+            end
             for (rr, zr) in enumerate(Zp)
                 row_is_state = rr <= nR
                 row_is_state && j == 1 && continue
                 !row_is_state && j == N + 1 && continue
                 row = row_is_state ? _rd3g_sxrow(lay, p, j, rr) : _rd3g_surow(lay, p, j, rr - nR)
-                for zc in 1:nz
+                for zc in cols
                     col_is_state = zc <= n
                     col_is_state && j == 1 && continue
                     !col_is_state && j == N + 1 && continue
