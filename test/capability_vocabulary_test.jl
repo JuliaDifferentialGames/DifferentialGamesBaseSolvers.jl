@@ -11,7 +11,7 @@ using Test
 # ============================================================================
 
 const ALL_SOLVER_TYPES = [
-    FNELQ, SFNELQ, CCiLQGames, iLQGames, ALGAMES, LIBR, YiPavel,
+    FNELQ, SFNELQ, CCiLQGames, iLQGames, ALGAMES, DGSQP, RD3G, LIBR, YiPavel,
     InverseLQGames, RecedingHorizonNash,
 ]
 
