@@ -47,7 +47,7 @@ jobs:
         shell: julia --project=. --color=yes {0}
         run: |
           using Test
-          include("src/solvers/DGSQP/test/dgsqp_tests.jl")
+          include(joinpath(ENV["GITHUB_WORKSPACE"], "src/solvers/DGSQP/test/dgsqp_tests.jl"))
       - name: Austin racing benchmark tests (needs DifferentialGamesBenchmarks)
         continue-on-error: true      # the benchmark package and its track data must be on GitHub main
         shell: julia --project=. --color=yes {0}
@@ -55,12 +55,12 @@ jobs:
           using Pkg
           Pkg.add(url = "https://github.com/JuliaDifferentialGames/DifferentialGamesBenchmarks.jl")
           using Test
-          include("src/solvers/DGSQP/test/austin_benchmark_tests.jl")
+          include(joinpath(ENV["GITHUB_WORKSPACE"], "src/solvers/DGSQP/test/austin_benchmark_tests.jl"))
       - name: Capability vocabulary
         shell: julia --project=. --color=yes {0}
         run: |
           using Test
-          include("test/capability_vocabulary_test.jl")
+          include(joinpath(ENV["GITHUB_WORKSPACE"], "test/capability_vocabulary_test.jl"))
   paper-study:
     name: Paper replication (curved-track Monte Carlo)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -78,4 +78,4 @@ jobs:
         env:
           DGSQP_STUDY_TRIALS: ${{ github.event.inputs.trials || '50' }}
         run: |
-          include("src/solvers/DGSQP/test/paper_study.jl")
+          include(joinpath(ENV["GITHUB_WORKSPACE"], "src/solvers/DGSQP/test/paper_study.jl"))

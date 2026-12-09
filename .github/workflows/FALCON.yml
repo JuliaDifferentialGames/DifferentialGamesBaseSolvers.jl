@@ -22,7 +22,21 @@ jobs:
         with:
           version: ${{ matrix.version }}
       - uses: julia-actions/cache@v2
+      # FALCON.jl is a private repository, so it can't be cloned from public CI.
+      # Skip (with a notice) until it is reachable; test the extension locally meanwhile.
+      - name: Check FALCON.jl is reachable
+        id: falcon
+        run: |
+          if git ls-remote https://github.com/BennetOutland/FALCON.jl HEAD >/dev/null 2>&1; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::FALCON.jl is not publicly reachable; skipping the FALCON extension test."
+          fi
+        env:
+          GIT_TERMINAL_PROMPT: '0'
       - name: Test the extension with FALCON installed
+        if: steps.falcon.outputs.available == 'true'
         shell: julia --color=yes {0}
         run: |
           using Pkg
