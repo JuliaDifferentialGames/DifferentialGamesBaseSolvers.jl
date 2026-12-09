@@ -13,6 +13,8 @@ using Test
     include("../src/solvers/ALGAMES/test/test_algames.jl")
     include("../src/solvers/DGSQP/test/dgsqp_tests.jl")
     include("../src/solvers/DGSQP/test/austin_benchmark_tests.jl")
+    include("../src/solvers/RD3G/test/rd3g_tests.jl")
+    include("../src/solvers/RD3G/test/rd3g_merging_tests.jl")
     include("../src/solvers/LIBR/test/libr_tests.jl")
     include("../src/solvers/YIPAVEL/test/yipavel_tests.jl")
     include("../src/solvers/INVLQ/test/invlq_tests.jl")

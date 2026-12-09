@@ -19,6 +19,7 @@ Numerical solvers for the [DifferentialGames.jl](https://github.com/JuliaDiffere
 | `iLQGames` | Feedback Nash | ✗ | Nonlinear games; iterative LQ approximation |
 | `ALGAMES` | Open-loop Nash | ✓ | Augmented Lagrangian; private + shared constraints |
 | `DGSQP` | Open-loop Nash | ✓ | Sequential QP (Zhu & Borrelli); one QP per iteration, non-monotone step acceptance; `dgsqp_tuned_options()` for hard racing problems |
+| `RD3G` | Open-loop Nash | ✓ | Newton on the KKT residual (Zhang & Tsiotras); violated constraints as equalities, satisfied ones by a log barrier, sparse least-squares step; fast on multi-agent collision-avoidance games |
 | `falcon()` | Open-loop Nash (PD-GNEP) | ✓ | [FALCON](https://github.com/BennetOutland/FALCON.jl), a soft dependency: sequential convexification with one joint SOCP per iteration; needs `using FALCON` |
 
 ## Installation

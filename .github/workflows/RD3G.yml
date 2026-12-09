@@ -1,0 +1,89 @@
+name: RD3G
+# Tests for the RD3G solver (src/solvers/RD3G) on its own, so that a change to it is reported quickly and
+# separately from the full package suite in CI.yml, plus the car-merging scaling study (Table I of Zhang &
+# Tsiotras, ICRA 2025) on a schedule or on demand.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/solvers/RD3G/**'
+      - 'src/DifferentialGamesBaseSolvers.jl'
+      - 'Project.toml'
+      - '.github/workflows/RD3G.yml'
+  pull_request:
+    paths:
+      - 'src/solvers/RD3G/**'
+      - 'src/DifferentialGamesBaseSolvers.jl'
+      - 'Project.toml'
+      - '.github/workflows/RD3G.yml'
+  schedule:
+    - cron: '0 6 * * 1'      # weekly: car-merging scaling study
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: 'Random initial conditions per number of cars for the scaling study'
+        default: '10'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
+jobs:
+  unit:
+    name: RD3G tests - Julia ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['1.11', '1.12']
+    steps:
+      - uses: actions/checkout@v6
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ matrix.version }}
+      - uses: julia-actions/cache@v2
+      - uses: julia-actions/julia-buildpkg@v1
+      - name: Run RD3G test suite
+        shell: julia --project=. --color=yes {0}
+        run: |
+          using Test
+          include(joinpath(ENV["GITHUB_WORKSPACE"], "src/solvers/RD3G/test/rd3g_tests.jl"))
+      - name: Car-merging tests (needs DifferentialGamesBenchmarks)
+        continue-on-error: true      # the CAR_MERGING_* cases must be on the benchmark package's GitHub main
+        shell: julia --project=. --color=yes {0}
+        run: |
+          using Pkg
+          Pkg.add(url = "https://github.com/JuliaDifferentialGames/DifferentialGamesBenchmarks.jl")
+          using Test
+          include(joinpath(ENV["GITHUB_WORKSPACE"], "src/solvers/RD3G/test/rd3g_merging_tests.jl"))
+      - name: Capability vocabulary
+        shell: julia --project=. --color=yes {0}
+        run: |
+          using Test
+          include(joinpath(ENV["GITHUB_WORKSPACE"], "test/capability_vocabulary_test.jl"))
+  scaling-study:
+    name: Car-merging scaling study (RD3G vs ALGAMES)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1'
+      - uses: julia-actions/cache@v2
+      - uses: julia-actions/julia-buildpkg@v1
+      - name: Run the study
+        shell: julia --project=. --color=yes {0}
+        env:
+          RD3G_STUDY_SEEDS: ${{ github.event.inputs.seeds || '10' }}
+        run: |
+          using Pkg
+          Pkg.add(url = "https://github.com/JuliaDifferentialGames/DifferentialGamesBenchmarks.jl")
+          include(joinpath(ENV["GITHUB_WORKSPACE"], "src/solvers/RD3G/test/paper_study.jl"))
+          rows = run_study(; cars = 2:8, seeds = parse(Int, ENV["RD3G_STUDY_SEEDS"]), algames_max = 4, algames_seeds = 3)
+          write_csv("rd3g_scaling.csv", rows)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rd3g-scaling
+          path: rd3g_scaling.csv

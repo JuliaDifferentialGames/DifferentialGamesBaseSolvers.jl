@@ -39,6 +39,15 @@ include("solvers/ALGAMES/src/utils.jl")
 # DGSQP — Dynamic Game SQP (Zhu & Borrelli, ICRA 2023)
 include("solvers/DGSQP/src/dgsqp.jl")
 
+# RD3G — Residual Descent Differential Dynamic Game (Zhang & Tsiotras, ICRA 2025)
+# Included after ALGAMES/DGSQP: it reuses their `_discrete_step`, `_dyn_jac_discrete`, `_rollout_flat`, …
+include("solvers/RD3G/src/rd3g.jl")
+include("solvers/RD3G/src/rd3g_layout.jl")
+include("solvers/RD3G/src/rd3g_derivs.jl")
+include("solvers/RD3G/src/rd3g_system.jl")
+include("solvers/RD3G/src/rd3g_linsolve.jl")
+include("solvers/RD3G/src/rd3g_solve.jl")
+
 # L-IBR
 include("solvers/LIBR/src/libr.jl")
 
@@ -165,6 +174,9 @@ export best_response_gap
 export control_ranges
 export split_controls
 export join_controls
+export RD3G
+export rd3g_reference_options
+export rd3g_paper_options
 export LIBR
 export YiPavel
 export InverseLQGames
