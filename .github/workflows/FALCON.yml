@@ -21,7 +21,7 @@ jobs:
       - uses: julia-actions/setup-julia@v2
         with:
           version: ${{ matrix.version }}
-      - uses: julia-actions/cache@v2
+      - uses: julia-actions/cache@v3
       # FALCON.jl is a private repository, so it can't be cloned from public CI.
       # Skip (with a notice) until it is reachable; test the extension locally meanwhile.
       - name: Check FALCON.jl is reachable
