@@ -83,7 +83,7 @@ jobs:
           include(joinpath(ENV["GITHUB_WORKSPACE"], "src/solvers/RD3G/test/paper_study.jl"))
           rows = run_study(; cars = 2:8, seeds = parse(Int, ENV["RD3G_STUDY_SEEDS"]), algames_max = 4, algames_seeds = 3)
           write_csv("rd3g_scaling.csv", rows)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: rd3g-scaling
           path: rd3g_scaling.csv
